@@ -3,12 +3,21 @@ no socketio, no PIL required (BUTTONS/key_visuals are import-safe)."""
 
 import unittest
 
-from main import BUTTONS, key_visuals, press_payload
+from main import BUTTONS, bound_keys, key_visuals, press_payload
 
 
 class LayoutTest(unittest.TestCase):
-    def test_fifteen_keys(self):
-        self.assertEqual(len(BUTTONS), 15)
+    def test_fifteen_core_keys_plus_xl_extras(self):
+        self.assertEqual(len(BUTTONS), 18)
+        self.assertEqual(bound_keys(15), 15)   # standard deck: core only
+        self.assertEqual(bound_keys(32), 18)   # XL: everything
+
+    def test_xl_extras_use_current_scorebug_actions(self):
+        allowed = [{"undo_timeout_home": True}, {"undo_timeout_away": True},
+                   {"skip_break": True}]
+        for i in range(15, 18):
+            self.assertTrue(BUTTONS[i].get("xl"))
+            self.assertIn(press_payload(i), allowed)
 
     def test_historical_positions_unchanged(self):
         # muscle memory: keys 0-6 keep their payloads
@@ -33,6 +42,35 @@ class LayoutTest(unittest.TestCase):
         for btn in BUTTONS:
             self.assertTrue(btn["label"])
             self.assertIsInstance(btn["press"], dict)
+
+
+class QuotaTest(unittest.TestCase):
+    """Timeout keys mirror the scorebug's 2:4 quota view."""
+
+    def test_quota_in_label(self):
+        s = {"home_timeouts": {"total": 1, "max": 3}}
+        label, _, dot = key_visuals(s, 4)
+        self.assertEqual(label, "Home\nTO 1/3")
+        self.assertFalse(dot)
+
+    def test_no_state_keeps_plain_label(self):
+        label, _, dot = key_visuals({}, 4)
+        self.assertEqual(label, "Home\nTimeout")
+        self.assertFalse(dot)
+
+    def test_over_quota_gets_red_dot(self):
+        s = {"away_timeouts": {"total": 4, "max": 3, "over_total": True}}
+        _, _, dot = key_visuals(s, 5)
+        self.assertEqual(dot, "over")
+
+    def test_over_half_also_warns(self):
+        s = {"home_timeouts": {"total": 3, "max": 3, "over_half": True}}
+        _, _, dot = key_visuals(s, 4)
+        self.assertEqual(dot, "over")
+
+    def test_break_dot_on_skip_key(self):
+        _, _, dot = key_visuals({"break_active": True}, 17)
+        self.assertTrue(dot)
 
 
 class VisualsTest(unittest.TestCase):
