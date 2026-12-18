@@ -11,8 +11,15 @@ Key layout (keys 0-6 keep their historical positions):
     7 Whistle   8 Tech TO   9 Next Period
    10 Home -1  11 Away -1  12 Passive Home  13 Passive Away  14 Pass -1
 
+On decks with more than 15 keys (XL / Pedestal), three extra keys are
+bound: 15 Home TO undo, 16 Away TO undo, 17 Skip Break.
+
+The timeout keys show the live quota (2:4 Comment), e.g. "TO 1/3".
+
 Status dots: Timer Start (clock stopped), Timer Stop / Whistle (clock
-running), Passive Home/Away (signal armed), Pass -1 (any passive on).
+running), Passive Home/Away (signal armed), Pass -1 (any passive on),
+Skip Break (break running). Timeout keys get a RED dot when the team
+is over its time-out quota (warn-only on the scorebug side).
 """
 
 import argparse
@@ -30,8 +37,10 @@ BUTTONS = [
     {"label": "Away +1",        "press": {"away_score_change": 1},  "color": "away"},
     {"label": "Timer\nStart",   "press": {"start_timer": True},     "dot": lambda s: not s.get("running")},
     {"label": "Timer\nStop",    "press": {"stop_timer": True},      "dot": lambda s: bool(s.get("running"))},
-    {"label": "Home\nTimeout",  "press": {"timeout_home": True},    "color": "home"},
-    {"label": "Away\nTimeout",  "press": {"timeout_away": True},    "color": "away"},
+    {"label": "Home\nTimeout",  "press": {"timeout_home": True},    "color": "home",
+     "quota": "home"},
+    {"label": "Away\nTimeout",  "press": {"timeout_away": True},    "color": "away",
+     "quota": "away"},
     {"label": "Side\nChange",   "press": {"side_change": True}},
     {"label": "Whistle\n(2:8)", "press": {"referee_whistle": True}, "dot": lambda s: bool(s.get("running"))},
     {"label": "Technical\nTimeout", "press": {"technical_timeout": True}},
@@ -44,20 +53,45 @@ BUTTONS = [
      "dot": lambda s: s.get("passive_team") == "away"},
     {"label": "Pass\n−1",       "press": {"passive_pass": True},
      "dot": lambda s: s.get("passive_team") is not None},
+    # --- extended keys, only bound on decks with >15 keys (XL/Pedestal)
+    {"label": "Home TO\nundo",  "press": {"undo_timeout_home": True},
+     "color": "home", "xl": True},
+    {"label": "Away TO\nundo",  "press": {"undo_timeout_away": True},
+     "color": "away", "xl": True},
+    {"label": "Skip\nBreak",    "press": {"skip_break": True},
+     "dot": lambda s: bool(s.get("break_active")), "xl": True},
 ]
+
+
+def bound_keys(key_count):
+    """How many BUTTONS entries this deck actually gets."""
+    n = 0
+    for btn in BUTTONS:
+        if btn.get("xl") and key_count <= 15:
+            break  # extended keys are contiguous at the end
+        n += 1
+    return n
 
 
 def key_visuals(state, index):
     """(label, color, dot) for one key — doubles as its render
-    signature so unchanged keys are not re-uploaded over USB (#2)."""
+    signature so unchanged keys are not re-uploaded over USB (#2).
+    dot is False / True (white) / "over" (red, time-out quota exceeded)."""
     btn = BUTTONS[index]
     color = None
     if btn.get("color") == "home":
         color = state.get("home_color")
     elif btn.get("color") == "away":
         color = state.get("away_color")
+    label = btn["label"]
     dot = bool(btn["dot"](state)) if "dot" in btn else False
-    return btn["label"], color, dot
+    if btn.get("quota"):
+        q = state.get(btn["quota"] + "_timeouts") or {}
+        if q:
+            label = f'{label.splitlines()[0]}\nTO {q.get("total", 0)}/{q.get("max", 3)}'
+            if q.get("over_total") or q.get("over_half"):
+                dot = "over"
+    return label, color, dot
 
 
 def press_payload(index):
@@ -130,15 +164,21 @@ def main():
         if render_dot:
             r = 6
             cx, cy = image.width // 2, int(image.height * 0.85)
-            draw.ellipse((cx - r, cy - r, cx + r, cy + r), fill="white")
+            fill = "#f33" if render_dot == "over" else "white"
+            draw.ellipse((cx - r, cy - r, cx + r, cy + r), fill=fill)
         return PILHelper.to_native_format(deck, image)
 
     # -- render on change only (#2) --------------------------------------
     shown = {}
+    try:
+        key_count = deck.key_count()
+    except Exception:
+        key_count = 15
+    n_bound = bound_keys(key_count)
 
     def refresh(state):
         state = state or {}
-        for i in range(len(BUTTONS)):
+        for i in range(n_bound):
             sig = key_visuals(state, i)
             if shown.get(i) != sig:
                 deck.set_key_image(i, render_key_image(*sig))
@@ -146,6 +186,8 @@ def main():
 
     def key_change(_deck, key, pressed):
         if not pressed:  # key released
+            return
+        if key >= n_bound:
             return
         payload = press_payload(key)
         if payload is None:
